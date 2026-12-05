@@ -82,6 +82,7 @@ jobs:
 
           const { tools = [] } = await client.listTools();
           const names = new Set(tools.map(t => t.name));
+          const toolByName = new Map(tools.map(t => [t.name, t]));
           for (const required of ["create.motion", "timeline.create", "clip.add", "export.video", "job.get"]) {
             if (!names.has(required)) throw new Error("Missing expected Cuttingfloor tool: " + required);
           }
@@ -106,10 +107,16 @@ jobs:
             return undefined;
           }
           async function call(name, args) {
-            // Use the low-level MCP request to avoid the SDK's extra outputSchema
-            // validation for Cuttingfloor long-running job replies.
+            // Cuttingfloor 0.86+ requires the contract key copied from tools/list.
+            const listed = toolByName.get(name);
+            const contract = listed?.inputSchema?.properties?.contract?.const;
+            if (!contract) {
+              throw new Error("Missing Cuttingfloor contract advertised for tool " + name + ": " + JSON.stringify(listed?.inputSchema));
+            }
+            // Use low-level MCP request to avoid extra SDK outputSchema validation
+            // for Cuttingfloor long-running job replies, while including the required contract.
             const raw = await client.request(
-              { method: "tools/call", params: { name, arguments: args } },
+              { method: "tools/call", params: { name, arguments: { ...args, contract } } },
               z.any()
             );
             return unwrap(raw);
