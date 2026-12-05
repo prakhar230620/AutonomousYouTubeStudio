@@ -3,6 +3,7 @@ name: Cuttingfloor Docker Self-Host Smoke Test v3
 on:
   push:
     branches:
+      - main
       - automation/cuttingfloor-docker-selfhost
     paths:
       - ".github/workflows/cuttingfloor-docker-selfhost-v3.yml"
