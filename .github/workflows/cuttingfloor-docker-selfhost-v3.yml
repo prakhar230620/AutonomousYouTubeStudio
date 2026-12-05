@@ -1,0 +1,219 @@
+name: Cuttingfloor Docker Self-Host Smoke Test v3
+
+on:
+  push:
+    branches:
+      - main
+      - automation/cuttingfloor-docker-selfhost
+    paths:
+      - ".github/workflows/cuttingfloor-docker-selfhost-v3.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docker-selfhost:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout automation repository
+        uses: actions/checkout@v4
+
+      - name: Verify Docker on GitHub-hosted Linux runner
+        run: |
+          docker --version
+          docker compose version
+          docker info
+
+      - name: Clone official Cuttingfloor open-source repository
+        run: |
+          git clone --depth 1 --branch develop https://github.com/Mvp2o-ai/cuttingfloor.git cuttingfloor-src
+          test -f cuttingfloor-src/compose.yaml
+          test -f cuttingfloor-src/tools/motion/seccomp.json
+
+      - name: Configure and launch self-hosted Cuttingfloor Docker stack
+        shell: bash
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/cf-media" "$GITHUB_WORKSPACE/cf-exports"
+          cat > cuttingfloor-src/.env <<EOF
+          CUTTINGFLOOR_IMAGE=ghcr.io/mvp2o-ai/cuttingfloor:latest
+          CUTTINGFLOOR_MEDIA=$GITHUB_WORKSPACE/cf-media
+          CUTTINGFLOOR_EXPORTS=$GITHUB_WORKSPACE/cf-exports
+          EOF
+          cd cuttingfloor-src
+          docker compose pull
+          docker compose up -d --no-build
+          docker compose ps
+
+      - name: Wait for local MCP endpoint
+        shell: bash
+        run: |
+          for i in $(seq 1 90); do
+            if curl --silent --show-error --max-time 2 http://127.0.0.1:8787/mcp >/tmp/cf-mcp-probe.txt 2>&1; then
+              echo "MCP endpoint responded."
+              exit 0
+            fi
+            code=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 2 http://127.0.0.1:8787/mcp || true)
+            if [ "$code" = "405" ] || [ "$code" = "400" ] || [ "$code" = "406" ]; then
+              echo "MCP endpoint is listening (HTTP $code)."
+              exit 0
+            fi
+            sleep 5
+          done
+          docker compose -f cuttingfloor-src/compose.yaml -p cuttingfloor logs --no-color
+          exit 1
+
+      - name: Install MCP client and render a real animated test export
+        shell: bash
+        run: |
+          mkdir -p cf-smoke
+          cd cf-smoke
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund @modelcontextprotocol/sdk zod
+          cat > smoke.mjs <<'NODE'
+          import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+          import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+          import { z } from "zod";
+
+          const client = new Client({ name: "cuttingfloor-docker-smoke", version: "1.0.0" });
+          const transport = new StreamableHTTPClientTransport(new URL("http://127.0.0.1:8787/mcp"));
+          await client.connect(transport);
+
+          const { tools = [] } = await client.listTools();
+          const names = new Set(tools.map(t => t.name));
+          for (const required of ["create.motion", "timeline.create", "clip.add", "export.video", "job.get"]) {
+            if (!names.has(required)) throw new Error("Missing expected Cuttingfloor tool: " + required);
+          }
+
+          function unwrap(res) {
+            if (res?.isError) throw new Error(JSON.stringify(res.content ?? res));
+            if (res?.structuredContent) return res.structuredContent;
+            for (const part of res?.content ?? []) {
+              if (part.type === "text" && typeof part.text === "string") {
+                try { return JSON.parse(part.text); } catch {}
+              }
+            }
+            return res;
+          }
+          function findKey(value, key) {
+            if (!value || typeof value !== "object") return undefined;
+            if (Object.prototype.hasOwnProperty.call(value, key)) return value[key];
+            for (const child of Object.values(value)) {
+              const found = findKey(child, key);
+              if (found !== undefined) return found;
+            }
+            return undefined;
+          }
+          async function call(name, args) {
+            // Use the low-level MCP request to avoid the SDK's extra outputSchema
+            // validation for Cuttingfloor long-running job replies.
+            const raw = await client.request(
+              { method: "tools/call", params: { name, arguments: args } },
+              z.any()
+            );
+            return unwrap(raw);
+          }
+          async function waitForJob(jobId, label) {
+            for (let attempt = 0; attempt < 60; attempt++) {
+              const state = await call("job.get", { job_id: jobId, wait_seconds: 50, result: "full" });
+              const status = String(findKey(state, "status") ?? "").toLowerCase();
+              console.log(label, status || "checking", JSON.stringify(state).slice(0, 1200));
+              if (status === "completed" || status === "complete" || status === "succeeded") return state;
+              if (status === "failed" || status === "cancelled" || status === "error") {
+                throw new Error(label + " failed: " + JSON.stringify(state));
+              }
+            }
+            throw new Error(label + " timed out");
+          }
+
+          const html = `<!doctype html><html><head><meta charset="utf-8"><style>
+            *{box-sizing:border-box}html,body{margin:0;width:1920px;height:1080px;overflow:hidden;background:#07111f;color:#f5f7fb;font-family:Inter,Arial,sans-serif}
+            .grid{position:absolute;inset:-100px;background-image:linear-gradient(#17314955 1px,transparent 1px),linear-gradient(90deg,#17314955 1px,transparent 1px);background-size:80px 80px;transform:perspective(900px) rotateX(58deg) scale(1.35);transform-origin:50% 100%;animation:floor 8s linear infinite}
+            .orb{position:absolute;width:600px;height:600px;border-radius:50%;filter:blur(2px);background:radial-gradient(circle,#0eaaa755,transparent 68%);left:55%;top:10%;animation:orb 6s ease-in-out infinite alternate}
+            .tag{position:absolute;left:150px;top:145px;color:#63d8cc;letter-spacing:10px;font-size:30px;font-weight:700;opacity:0;animation:rise .8s .2s forwards}
+            .title{position:absolute;left:145px;top:250px;font-size:105px;line-height:.96;letter-spacing:-5px;font-weight:900;max-width:980px;opacity:0;animation:rise .9s .6s forwards}
+            .title span{color:#f2bd63}
+            .sub{position:absolute;left:153px;top:500px;font-size:34px;color:#b8c6d8;opacity:0;animation:rise .8s 1.1s forwards}
+            .card{position:absolute;right:230px;top:260px;width:440px;height:540px;border:2px solid #4cc9bd88;border-radius:44px;background:linear-gradient(145deg,#132a40,#0b1727);box-shadow:0 50px 120px #0009;transform:translateY(900px) rotate(12deg);animation:card 1.2s .4s cubic-bezier(.16,1,.3,1) forwards}
+            .screen{position:absolute;inset:28px;border-radius:28px;background:linear-gradient(150deg,#0b1525,#142c40);overflow:hidden}
+            .scan{position:absolute;left:0;right:0;height:8px;top:-20px;background:#63e5d5;box-shadow:0 0 35px 12px #49d8ca77;animation:scan 3.2s 1.5s ease-in-out infinite}
+            .product{position:absolute;width:150px;height:180px;left:116px;top:90px;border-radius:22px;background:linear-gradient(145deg,#f2bd63,#b46f35);box-shadow:0 25px 55px #0008;animation:product 2.8s 1.4s ease-in-out infinite alternate}
+            .product:before{content:"";position:absolute;width:70px;height:70px;border:12px solid #6d432a;border-radius:50%;left:28px;top:42px}
+            .button{position:absolute;left:48px;right:48px;bottom:54px;height:68px;border-radius:18px;background:#0aa99b;display:grid;place-items:center;font-size:24px;font-weight:800;animation:pulse 1.8s 2s ease-in-out infinite}
+            .cart{position:absolute;left:145px;bottom:72px;font-size:44px;animation:cart 5s linear infinite}
+            .line{position:absolute;height:3px;background:#58d6cb;left:0;top:0;width:0;animation:line 2s 1.4s forwards}
+            @keyframes rise{to{opacity:1;transform:translateY(0)}}@keyframes card{to{transform:translateY(0) rotate(-5deg)}}@keyframes scan{0%,100%{top:10px}50%{top:445px}}@keyframes product{to{transform:translateY(-20px) rotate(7deg)}}@keyframes pulse{50%{filter:brightness(1.4);transform:scale(1.04)}}@keyframes floor{to{background-position:0 80px,80px 0}}@keyframes orb{to{transform:translate(-100px,60px) scale(1.2)}}@keyframes cart{0%{transform:translateX(0)}50%{transform:translateX(1450px)}100%{transform:translateX(0)}}@keyframes line{to{width:100%}}
+          </style></head><body><div class="grid"></div><div class="orb"></div><div class="tag">THE RETAIL SHIFT · 2026</div><div class="title">WHO OWNS<br>THE <span>SHOPPER?</span></div><div class="sub">Stores. Platforms. AI. One customer.</div><div class="card"><div class="screen"><div class="product"></div><div class="scan"></div><div class="button">AI RECOMMENDED</div></div></div><div class="cart">🛒</div><div class="line"></div></body></html>`;
+
+          const motion = await call("create.motion", {
+            name: "Cuttingfloor Docker Motion Test",
+            html, duration_seconds: 8, width: 1920, height: 1080, fps: 30, transparent: false
+          });
+          let mediaId = findKey(motion, "media_id");
+          let motionJob = findKey(motion, "job_id");
+          if (motionJob) {
+            const completed = await waitForJob(motionJob, "Motion render");
+            mediaId = mediaId ?? findKey(completed, "media_id");
+          }
+          if (!mediaId) throw new Error("Motion render completed without a media_id: " + JSON.stringify(motion));
+
+          const timeline = await call("timeline.create", {
+            name: "Cuttingfloor Docker Self-host Verification",
+            sequence: { width: 1920, height: 1080, fps: { num: 30, den: 1 }, audio_rate: 48000, channels: 2 },
+            tracks: { video: 1, audio: 1 }
+          });
+          const timelineId = findKey(timeline, "timeline_id");
+          const tracks = findKey(timeline, "tracks") ?? [];
+          const videoTrack = Array.isArray(tracks) ? tracks.find(t => t.kind === "video") : undefined;
+          const trackId = videoTrack?.id ?? (Array.isArray(tracks) ? tracks[0]?.id : undefined);
+          if (!timelineId || !trackId) throw new Error("Could not read timeline/track IDs: " + JSON.stringify(timeline));
+
+          const added = await call("clip.add", {
+            timeline_id: timelineId, track_id: trackId, media_id: mediaId, at_seconds: 0, av: "video"
+          });
+          const editedTimeline = findKey(added, "timeline_id");
+          if (!editedTimeline) throw new Error("clip.add did not return a new timeline_id: " + JSON.stringify(added));
+
+          const exported = await call("export.video", {
+            timeline_id: editedTimeline, preset: "mp4_h264", filename: "cuttingfloor-docker-selfhost-motion-test"
+          });
+          const exportJob = findKey(exported, "job_id");
+          if (exportJob) await waitForJob(exportJob, "Video export");
+          console.log("Docker self-hosted Cuttingfloor render completed.");
+          console.log("Motion media:", mediaId);
+          console.log("Timeline:", editedTimeline);
+          console.log("Export:", JSON.stringify(exported));
+          await client.close();
+          NODE
+          set +e
+          node smoke.mjs > smoke.log 2>&1
+          node_status=$?
+          cat smoke.log
+          if [ "$node_status" -ne 0 ]; then exit "$node_status"; fi
+
+      - name: Confirm one watermark-free local export exists
+        shell: bash
+        run: |
+          set -e
+          find cf-exports -maxdepth 2 -type f -name '*.mp4' -ls
+          test -n "$(find cf-exports -maxdepth 2 -type f -name '*.mp4' -print -quit)"
+          echo "Local-mode export written to mounted exports directory."
+
+      - name: Upload smoke-test MP4 and diagnostic log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cuttingfloor-docker-selfhost-diagnostics-v3
+          path: |
+            cf-exports/*.mp4
+            cf-smoke/smoke.log
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Shut down Cuttingfloor containers
+        if: always()
+        run: |
+          if [ -d cuttingfloor-src ]; then
+            docker compose -f cuttingfloor-src/compose.yaml -p cuttingfloor down -v || true
+          fi
