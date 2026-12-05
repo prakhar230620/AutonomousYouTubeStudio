@@ -178,7 +178,11 @@ jobs:
           console.log("Export:", JSON.stringify(exported));
           await client.close();
           NODE
-          node smoke.mjs
+          set +e
+          node smoke.mjs > smoke.log 2>&1
+          node_status=$?
+          cat smoke.log
+          if [ "$node_status" -ne 0 ]; then exit "$node_status"; fi
 
       - name: Confirm one watermark-free local export exists
         shell: bash
@@ -188,12 +192,15 @@ jobs:
           test -n "$(find cf-exports -maxdepth 2 -type f -name '*.mp4' -print -quit)"
           echo "Local-mode export written to mounted exports directory."
 
-      - name: Upload smoke-test MP4 artifact
+      - name: Upload smoke-test MP4 and diagnostic log
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cuttingfloor-docker-selfhost-smoke-test
-          path: cf-exports/*.mp4
-          if-no-files-found: error
+          name: cuttingfloor-docker-selfhost-diagnostics
+          path: |
+            cf-exports/*.mp4
+            cf-smoke/smoke.log
+          if-no-files-found: warn
           retention-days: 7
 
       - name: Shut down Cuttingfloor containers
