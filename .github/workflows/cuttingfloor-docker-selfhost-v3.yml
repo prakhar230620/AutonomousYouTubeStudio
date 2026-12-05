@@ -1,4 +1,4 @@
-name: Cuttingfloor Docker Self-Host Smoke Test v3
+name: Cuttingfloor Docker Self-Host Smoke Test v3 (contract fix retry)
 
 on:
   push:
