@@ -1,4 +1,4 @@
-name: Cuttingfloor Docker Self-Host Smoke Test
+name: Cuttingfloor Docker Self-Host Smoke Test (raw MCP request)
 
 on:
   push:
@@ -69,7 +69,7 @@ jobs:
           mkdir -p cf-smoke
           cd cf-smoke
           npm init -y >/dev/null
-          npm install --no-audit --no-fund @modelcontextprotocol/sdk
+          npm install --no-audit --no-fund @modelcontextprotocol/sdk zod
           cat > smoke.mjs <<'NODE'
           import { Client } from "@modelcontextprotocol/sdk/client/index.js";
           import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
