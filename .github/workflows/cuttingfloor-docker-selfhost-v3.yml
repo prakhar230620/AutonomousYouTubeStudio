@@ -1,4 +1,4 @@
-name: Cuttingfloor Docker Self-Host Smoke Test v3 (contract fix retry)
+name: Cuttingfloor Docker Self-Host Smoke Test v3 (export permissions) (contract fix retry)
 
 on:
   push:
@@ -36,6 +36,8 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$GITHUB_WORKSPACE/cf-media" "$GITHUB_WORKSPACE/cf-exports"
+          # Cuttingfloor's unprivileged container user must be able to write to the bind mount.
+          chmod 0777 "$GITHUB_WORKSPACE/cf-exports"
           cat > cuttingfloor-src/.env <<EOF
           CUTTINGFLOOR_IMAGE=ghcr.io/mvp2o-ai/cuttingfloor:latest
           CUTTINGFLOOR_MEDIA=$GITHUB_WORKSPACE/cf-media
