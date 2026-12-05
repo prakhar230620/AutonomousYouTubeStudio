@@ -73,6 +73,7 @@ jobs:
           cat > smoke.mjs <<'NODE'
           import { Client } from "@modelcontextprotocol/sdk/client/index.js";
           import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+          import { z } from "zod";
 
           const client = new Client({ name: "cuttingfloor-docker-smoke", version: "1.0.0" });
           const transport = new StreamableHTTPClientTransport(new URL("http://127.0.0.1:8787/mcp"));
@@ -104,7 +105,13 @@ jobs:
             return undefined;
           }
           async function call(name, args) {
-            return unwrap(await client.callTool({ name, arguments: args }));
+            // Use the low-level MCP request to avoid the SDK's extra outputSchema
+            // validation for Cuttingfloor long-running job replies.
+            const raw = await client.request(
+              { method: "tools/call", params: { name, arguments: args } },
+              z.any()
+            );
+            return unwrap(raw);
           }
           async function waitForJob(jobId, label) {
             for (let attempt = 0; attempt < 60; attempt++) {
